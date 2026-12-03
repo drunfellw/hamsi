@@ -375,6 +375,89 @@ test('HTTP API: Claude Code works, reviews as the agent, advises a person who te
   }
 });
 
+test("HTTP API: the copied command's key sends its task's report, the task moves on, and the key opens nothing else", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hamsi-api-'));
+  const server = await startServer({ dataDir: dir, port: 0, host: '127.0.0.1', baseUrl: '', trustProxy: false, secureCookies: null, admin: {}, db: await testDb() });
+  const base = `http://127.0.0.1:${server.port}`;
+  try {
+    const admin = client(base);
+    await admin.post('/api/setup', { code: server.setupCode, username: 'boss', name: 'Boss', email: 'boss@example.com', password: 'correct horse' });
+    await admin.post('/api/users', { username: 'mert', name: 'Mert', email: 'mert@example.com', password: 'mert-pass-1' });
+    const { body: ayseUser } = await admin.post('/api/users', { username: 'ayse', name: 'Ayşe', email: 'ayse@example.com', password: 'ayse-pass-1' });
+    // The agent reviews, Ayşe tests.
+    await admin.post('/api/projects', { name: 'Shop', flow: { reviewer: 'agent', tester: 'ayse' } });
+    const mert = client(base);
+    await mert.post('/api/login', { login: 'mert', password: 'mert-pass-1' });
+    const ayse = client(base);
+    await ayse.post('/api/login', { login: 'ayse', password: 'ayse-pass-1' });
+    let r = await mert.post('/api/tasks', { project: 'shop', title: 'Coupons', assignee: 'mert' });
+    const key = r.body.key;
+    const other = (await mert.post('/api/tasks', { project: 'shop', title: 'Gift cards', assignee: 'mert' })).body.key;
+
+    // The command Mert copies ends with curl, Hamsi's address and a key for this one task.
+    r = await mert.get(`/api/tasks/${key}/run`);
+    assert.equal(r.body.reports, true);
+    const taskKey = /Authorization: Bearer (htk_[0-9a-z_]+)"/.exec(r.body.prompt)?.[1];
+    assert.ok(taskKey, r.body.prompt);
+    assert.ok(r.body.prompt.includes(`--data-binary @- "${base}/api/agent/tasks/${key}/report" <<'HAMSI_REPORT'\n`), r.body.prompt);
+    assert.ok(r.body.commands.bash.includes(taskKey), 'the copied command carries the key');
+    assert.doesNotMatch(r.body.prompt, /\/copy/);
+    await mert.post(`/api/tasks/${key}/start`);
+
+    const cc = client(base);
+    const as = (k) => ({ headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'text/plain' }, raw: true });
+    // The key opens nothing but this task's state and report: not another task, the prompt, lists, the app, or a token of its own.
+    r = await cc.call('POST', `/api/agent/tasks/${other}/report`, 'Done', as(taskKey));
+    assert.equal(r.status, 403);
+    assert.match(r.body, new RegExp(`This key only sends the report of ${key}\\.`));
+    for (const [method, url] of [['GET', `/api/agent/tasks/${key}/prompt`], ['GET', `/api/agent/tasks/${key}/brief`], ['GET', '/api/agent/tasks'], ['GET', '/api/tasks'], ['POST', '/api/me/tokens'], ['POST', `/api/tasks/${key}/approve`]]) {
+      assert.equal((await cc.call(method, url, method === 'POST' ? '{}' : undefined, as(taskKey))).status, 403, `${method} ${url}`);
+    }
+    r = await cc.get(`/api/agent/tasks/${key}/state`, as(taskKey));
+    assert.equal(JSON.parse(r.body).status, 'in_progress');
+    // A changed letter, or a key made with another secret: Hamsi says to copy the command again.
+    r = await cc.call('POST', `/api/agent/tasks/${key}/report`, 'Done', as(taskKey.slice(0, -1) + (taskKey.endsWith('0') ? '1' : '0')));
+    assert.equal(r.status, 401);
+    assert.match(r.body, /This task key is not valid any more\. Copy the task's command again in Hamsi/);
+
+    // Claude Code runs the curl at the end of the prompt: the work moves on to Review.
+    r = await cc.call('POST', `/api/agent/tasks/${key}/report`, '## Summary\nAdded coupons.\n## How I checked it\nnpm test', as(taskKey));
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.body, `${key} is in Review. The agent checks it next: run the task's command from Hamsi again in a new session.\n`);
+    r = await mert.get(`/api/tasks/${key}`);
+    assert.equal(r.body.task.status, 'review');
+    assert.match(r.body.task.report, /Added coupons\./);
+    // Sent twice, or with a verdict: the work's key does not pass the review.
+    r = await cc.call('POST', `/api/agent/tasks/${key}/report`, 'Fine.\nVERDICT: PASS', as(taskKey));
+    assert.equal(r.status, 409);
+    assert.equal(r.body, `Hamsi: Nothing more to send: this command's step of ${key} is over. ${key} is in Review. The agent checks it next: run the task's command from Hamsi again in a new session.\n`);
+    assert.equal((await mert.get(`/api/tasks/${key}`)).body.task.status, 'review');
+
+    // The review agent's command has a key of its own: its verdict moves the task to Ayşe's test.
+    r = await mert.get(`/api/tasks/${key}/run`);
+    assert.deepEqual([r.body.stage, r.body.reports], ['review', true]);
+    assert.match(r.body.prompt, /VERDICT: PASS moves .* on, VERDICT: CHANGES sends it back to the work\./);
+    const reviewKey = /Authorization: Bearer (htk_[0-9a-z_]+)"/.exec(r.body.prompt)?.[1];
+    assert.match(reviewKey, /^htk_[0-9a-z]+_[0-9a-z]+_review_/);
+    r = await cc.call('POST', `/api/agent/tasks/${key}/report`, 'Looks right.', as(reviewKey));
+    assert.equal(r.status, 400);
+    r = await cc.call('POST', `/api/agent/tasks/${key}/report`, 'Looks right.\nVERDICT: PASS', as(reviewKey));
+    assert.equal(r.body, `${key} is in Test. Ayşe checks it in Hamsi.\n`);
+
+    // Ayşe tests herself: her agent only advises, so her prompt has no key and sends nothing.
+    r = await ayse.get(`/api/tasks/${key}/run`);
+    assert.deepEqual([r.body.stage, r.body.reports], ['test', false]);
+    assert.doesNotMatch(r.body.prompt, /htk_|curl/);
+    // A key for someone the task is not waiting for changes nothing.
+    const ayseKey = server.app.auth.taskKey(Number(key.split('-')[1]), ayseUser.user.id, 'test');
+    assert.equal((await cc.call('POST', `/api/agent/tasks/${key}/report`, 'VERDICT: PASS', as(ayseKey))).status, 409);
+    assert.equal((await mert.get(`/api/tasks/${key}`)).body.task.status, 'test');
+  } finally {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("HTTP API: the team's agents shape the prompts, and memory notes land in the code folder's docs", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hamsi-api-'));
   // A code folder with its own docs, and two agents in docs/agents.

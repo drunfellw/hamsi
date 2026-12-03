@@ -149,10 +149,54 @@ const isFolder = (repo) => /^([A-Za-z]:[\\/]|\\\\|\/|~)/.test(repo ?? '');
 
 function RunPanel({ task }) {
   const { data: run } = useLoad(() => getRun(task.key), [task.key, task.updatedAt], 'tasks');
-  if (!run) return html`<div class="terminal"><div class="terminal-bar"><span class="lights"><i></i><i></i><i></i></span></div><pre><${Spinner} /></pre></div>`;
+  if (!run) return html`<div class="start-card"><${Spinner} /></div>`;
   // Deploy and Done have nothing to run.
   if (!run.stage) return null;
-  return run.kit ? html`<${KitRun} task=${task} run=${run} />` : html`<${ClassicRun} task=${task} run=${run} />`;
+  return run.kit ? html`<${KitRun} task=${task} run=${run} />` : html`<${StartCard} task=${task} run=${run} />`;
+}
+
+/**
+ * One button starts the step: the command for this computer's terminal. The
+ * agent sends its report back to Hamsi by itself (the command carries a key
+ * for this task), and the task moves on. The prompt alone, the whole command
+ * and /hamsi are one click away.
+ */
+function StartCard({ task, run }) {
+  const user = useStore((s) => s.session.user);
+  const shell = defaultShell(user);
+  const check = run.stage === 'review' || run.stage === 'test';
+  const name = AGENT_NAME[run.agent] ?? AGENT_NAME.claude;
+  const copy = async (mode) => {
+    // An edit made just before (saved on blur) must be in the prompt: wait for it, then fetch it fresh.
+    await tasksSaved();
+    const fresh = await getRun(task.key).catch(() => run);
+    if (!(await copyText(pick(fresh, mode, shell)))) return toast(t('common.copyFailed'), 'warn');
+    if (task.status === 'todo') await taskAction(task.key, 'start', {});
+    toast(mode === 'prompt' ? t('run.copiedPrompt', { agent: name }) : t('run.copiedCommand'));
+  };
+  const repo = task.project.repo;
+  const where = repo ? tm(isFolder(repo) ? 'run.whereFolder' : 'run.whereRepo', { repo }) : '';
+  // What happens once the agent is done: it sends the report itself, or a person pastes it.
+  const after = check && !run.decides ? t('run.stepAdvise') : !run.reports ? t('start.manual') : check ? t('start.reportsCheck', { agent: name }) : run.stage === 'design' ? t('start.reportsDesign', { agent: name }) : t('start.reports', { agent: name });
+  return html`<div class="start-card">
+    <div class="row wrap" style="gap:8px">
+      <button type="button" class="btn orange" onClick=${() => copy('command')}><${Icon} name="copy" size=${14} />${task.status === 'todo' ? t('run.copyStart') : t('start.copyCommand')}</button>
+      <button type="button" class="btn ghost small" title=${t('start.copyPromptHint', { agent: name })} onClick=${() => copy('prompt')}>${t('start.copyPrompt')}</button>
+      <span class="spacer"></span>
+      ${run.skill && html`<span class="skill-chip" title=${run.skill.path}><${Icon} name="bolt" size=${11} />${run.skill.title}</span>`}
+      <${RunChip} cli=${run.agent} model=${run.model} effort=${run.effort} />
+    </div>
+    <ol class="start-steps">
+      <li>${tm(shell === 'powershell' ? 'start.powershell' : 'start.terminal', { where })}</li>
+      <li class=${cx(run.reports && 'auto')}>${run.reports && html`<${Icon} name="bolt" size=${12} />`}${after}</li>
+    </ol>
+    ${run.size.trimmed.length > 0 && html`<${Callout} kind="warn">${tm('run.trimmed', { files: run.size.trimmed.join(', ') })}<//>`}
+    ${run.size.missing.length > 0 && html`<${Callout} kind="warn">${tm('run.missing', { files: run.size.missing.join(', ') })}<//>`}
+    <details class="help">
+      <summary>${t('start.more')}</summary>
+      <div style="margin-top:12px"><${ClassicRun} task=${task} run=${run} embedded /></div>
+    </details>
+  </div>`;
 }
 
 /**
@@ -206,8 +250,11 @@ function KitRun({ task, run }) {
   </div>`;
 }
 
-/** The whole prompt, the terminal command, or /hamsi: for a project without the kit. */
-function ClassicRun({ task, run }) {
+/**
+ * The whole command for either shell, the prompt alone, or /hamsi. `embedded`: inside the start card,
+ * which already says what the prompt left out and where to paste the command.
+ */
+function ClassicRun({ task, run, embedded = false }) {
   const user = useStore((s) => s.session.user);
   const [tab, setTab] = useState('command');
   const [shell, setShell] = useState(defaultShell(user));
@@ -263,8 +310,8 @@ function ClassicRun({ task, run }) {
         </div>
       </div>
     </div>
-    ${size.trimmed.length > 0 && html`<${Callout} kind="warn">${tm('run.trimmed', { files: size.trimmed.join(', ') })}<//>`}
-    ${size.missing.length > 0 && html`<${Callout} kind="warn">${tm('run.missing', { files: size.missing.join(', ') })}<//>`}
+    ${!embedded && size.trimmed.length > 0 && html`<${Callout} kind="warn">${tm('run.trimmed', { files: size.trimmed.join(', ') })}<//>`}
+    ${!embedded && size.missing.length > 0 && html`<${Callout} kind="warn">${tm('run.missing', { files: size.missing.join(', ') })}<//>`}
     ${mode === 'prompt' && html`<div class="faint" style="font-size:13px">${tm(codex ? 'run.modelTipPick' : 'run.modelTip', { agent: name, model: run.model })}</div>`}
     ${mode === 'hamsi' &&
     html`<div class="steps three">
@@ -273,12 +320,8 @@ function ClassicRun({ task, run }) {
       <div>${advise ? t('run.hamsiAdvise') : check ? t('run.hamsiVerdict') : t('run.hamsiReport')}</div>
     </div>`}
     ${mode === 'command' &&
-    html`<div class=${cx('steps', check && 'three')}>
-      ${shell === 'powershell' ? html`<div>${tm('run.stepPowershell', { where })}</div>` : html`<div>${tm('run.stepTerminal', { where })}</div>`}
-      <div>${tm('run.stepPaste')}</div>
-      ${!check && html`<div>${t('run.stepWork', { agent: name })}</div>`}
-      <div>${advise ? t('run.stepAdvise') : check ? tm('run.stepCheck') : tm('run.stepReport')}</div>
-    </div>`}
+    !embedded &&
+    html`<div class="faint" style="font-size:13px">${tm(shell === 'powershell' ? 'start.powershell' : 'start.terminal', { where })}</div>`}
   </div>`;
 }
 
@@ -354,7 +397,11 @@ function DonePanel({ task, detail }) {
   </div>`;
 }
 
-/** To Do and In Progress: the feedback from the last check, and the report box. */
+/**
+ * To Do, In Progress, or a design being made: the command that starts the
+ * agent (it sends its report back by itself), the feedback from the last
+ * check, and, folded away, the report box for a report pasted by hand.
+ */
 function WorkPanel({ task }) {
   const user = useStore((s) => s.session.user);
   const rule = useStore((s) => s.meta?.approval);
@@ -371,16 +418,22 @@ function WorkPanel({ task }) {
     ${!designing && task.designApprovedAt &&
     html`<${Callout} kind="ok">${t('design.approvedBy', { name: task.designApprovedBy?.name ?? '?', ago: timeAgo(task.designApprovedAt) })} <a href=${designUrl(task.key)} target="_blank" rel="noopener">${t('design.open')}</a><//>`}
     ${task.feedback && html`<${Callout} kind="warn">${tm('review.changesRequested', { note: task.feedback })}<//>`}
-    <textarea class="textarea" rows="6" placeholder=${t('review.reportPlaceholder')} value=${report}
-      onInput=${(e) => {
-        setReport(e.target.value);
-        writeDraft(task.key, e.target.value);
-      }}></textarea>
-    <div class="row wrap">
-      <button type="button" class="btn light" disabled=${busy}
-        onClick=${async () => (await run(() => taskAction(task.key, 'submit', { report }, designing ? t('design.sentToast', { key: task.key }) : t('review.readyToast', { key: task.key })))) && writeDraft(task.key, '')}><${Icon} name="send" size=${14} />${designing ? t('design.submit') : t('review.submit')}</button>
-      <span class="faint" style="font-size:13px">${nextStep(task, user, rule)}</span>
-    </div>
+    <${RunPanel} task=${task} />
+    <details class="help" open=${Boolean(readDraft(task.key))}>
+      <summary>${designing ? t('work.pasteDesign') : t('work.pasteYourself')}</summary>
+      <div class="col" style="gap:10px;margin-top:10px">
+        <textarea class="textarea" rows="6" placeholder=${t('review.reportPlaceholder')} value=${report}
+          onInput=${(e) => {
+            setReport(e.target.value);
+            writeDraft(task.key, e.target.value);
+          }}></textarea>
+        <div class="row wrap">
+          <button type="button" class="btn light" disabled=${busy}
+            onClick=${async () => (await run(() => taskAction(task.key, 'submit', { report }, designing ? t('design.sentToast', { key: task.key }) : t('review.readyToast', { key: task.key })))) && writeDraft(task.key, '')}><${Icon} name="send" size=${14} />${designing ? t('design.submit') : t('review.submit')}</button>
+          <span class="faint" style="font-size:13px">${nextStep(task, user, rule)}</span>
+        </div>
+      </div>
+    </details>
   </div>`;
 }
 
@@ -426,8 +479,13 @@ function CheckPanel({ task, detail, agents, skills }) {
       <${Callout} icon="sparkles"><span class="row wrap" style="gap:6px">${t('check.byAgent')} <${Checker} value=${stage === 'test' ? task.tester : task.reviewer} agents=${agents} skills=${skills} /> ${detail.canRunAgent ? '' : t('check.agentWho')}</span><//>
       ${detail.canRunAgent &&
       html`<${RunPanel} task=${task} />
-        <textarea class="textarea mono" rows="5" placeholder=${t('check.agentPaste')} value=${paste} onInput=${(e) => setPaste(e.target.value)}></textarea>
-        <div class="row"><button type="button" class="btn light" disabled=${busy || !paste.trim()} onClick=${send}><${Icon} name="send" size=${14} />${t('check.agentSend')}</button></div>`}
+        <details class="help">
+          <summary>${t('work.pasteYourself')}</summary>
+          <div class="col" style="gap:10px;margin-top:10px">
+            <textarea class="textarea mono" rows="5" placeholder=${t('check.agentPaste')} value=${paste} onInput=${(e) => setPaste(e.target.value)}></textarea>
+            <div class="row"><button type="button" class="btn light" disabled=${busy || !paste.trim()} onClick=${send}><${Icon} name="send" size=${14} />${t('check.agentSend')}</button></div>
+          </div>
+        </details>`}
     </div>`;
   }
 
@@ -552,8 +610,7 @@ function Attachments({ task, items, archived }) {
     </div>`}
     ${!archived &&
     html`<div class="row wrap" style="gap:8px">
-      <button type="button" class="btn small" disabled=${busy} onClick=${() => input.current?.click()}>${busy ? html`<${Spinner} />` : html`<${Icon} name="plus" size=${13} />`}${t('attach.add')}</button>
-      <span class="faint" style="font-size:13px">${t('attach.hint')}</span>
+      <button type="button" class="btn small ghost" disabled=${busy} title=${t('attach.hint')} onClick=${() => input.current?.click()}>${busy ? html`<${Spinner} />` : html`<${Icon} name="plus" size=${13} />`}${t('attach.add')}</button>
       <input ref=${input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange=${(e) => add([...e.target.files])} />
     </div>`}
   </div>`;
@@ -609,8 +666,8 @@ export function TaskDrawer({ taskKey }) {
   if (!detail) return html`<${Portal}><div class="drawer-scrim" onClick=${scrimClick}></div><aside class="drawer" tabindex="-1" ref=${aside}><div class="drawer-body"><${Spinner} /></div></aside><//>`;
   const { task, events } = detail;
   const archived = task.stage === 'archived';
-  // Work still to do (the design too): the command is the first thing to see.
-  const runFirst = !archived && (task.status === 'todo' || task.status === 'in_progress' || (task.status === 'design' && !task.designReady));
+  // Work still to do (the design too): how to start the agent comes right after the pipeline.
+  const working = !archived && (task.status === 'todo' || task.status === 'in_progress' || (task.status === 'design' && !task.designReady));
   const agentName = AGENT_NAME[task.cli] ?? AGENT_NAME.claude;
   const set = (patch) => patchTask(task.key, patch);
   // Who checks the task. Where only admins approve, only admins choose; and the
@@ -618,7 +675,8 @@ export function TaskDrawer({ taskKey }) {
   const admin = me.role === 'admin';
   const flowLocked = archived || (approval === 'admin' && !admin);
   const lockedTitle = approval === 'admin' && !admin ? t('flow.adminOnly') : '';
-  const stageTitle = { review: t('drawer.review'), test: t('drawer.test'), deploy: t('drawer.deploy'), design: task.designReady ? t('drawer.designApprove') : t('drawer.design') }[task.status];
+  // The step the task is in, and what to do there: run the agent, check, approve the design, or the result.
+  const nowTitle = working ? t('drawer.run', { agent: agentName }) : ({ review: t('drawer.review'), test: t('drawer.test'), deploy: t('drawer.deploy'), design: t('drawer.designApprove') }[task.status] ?? t('drawer.result'));
   const choices = agentChoices(options, agents, { skills });
   // The pipeline: what may change now. A design step is added before the work starts;
   // the one checking the stage the task is in stays, unless an admin changes it.
@@ -663,50 +721,7 @@ export function TaskDrawer({ taskKey }) {
           />
         <//>
 
-        <div class="props">
-          <div class="prop wide"><span class="label">${t('field.skill')}</span>
-            <${Select} value=${task.skill ?? ''} options=${skillChoices(skills)} disabled=${archived} onChange=${(v) => set({ skill: v || null })} width=${360}>
-              <${SkillName} name=${task.skill} skills=${skills} />
-            <//>
-          </div>
-          <div class="prop"><span class="label">${t('field.assignee')}</span>
-            <${Select} value=${task.assignee?.id ?? ''} options=${options.assignee} disabled=${archived} onChange=${(v) => set({ assignee: v || null })} width=${260}>
-              <${Avatar} user=${task.assignee} size="sm" /><span class="ellipsis">${task.assignee?.name ?? t('common.unassigned')}</span>
-            <//>
-          </div>
-          <div class="prop"><span class="label">${t('field.type')}</span>
-            <${Select} value=${task.type ?? ''} options=${typeChoices(types)} disabled=${archived} onChange=${(v) => set({ type: v })} width=${280}>
-              <${TypeName} id=${task.type} types=${types} />
-            <//>
-          </div>
-          <div class="prop"><span class="label">${t('field.cli')}</span>
-            <${Segmented} value=${task.cli} options=${options.cli} onChange=${(v) => !archived && (v !== task.cli || task.modelSet) && set({ cli: v })} />
-          </div>
-          <div class="prop"><span class="label">${t('field.priority')}</span>
-            <${Select} value=${task.priority} options=${options.priority} disabled=${archived} onChange=${(v) => set({ priority: v })}><${Prio} p=${task.priority} long=${true} /><//>
-          </div>
-          <div class="prop"><span class="label">${task.modelSet ? t('field.modelSet') : t('field.modelAuto')}</span>
-            <span class="row" style="gap:6px;min-height:24px">
-              <${RunChip} cli=${task.cli} model=${task.model} effort=${task.effort} />
-              ${task.modelSet && !archived && html`<button type="button" class="btn small ghost" title=${t('model.resetHint')} onClick=${() => set({ model: '' })}>${t('model.reset')}</button>`}
-            </span>
-          </div>
-          <div class="prop"><span class="label">${t('field.due')}</span>
-            <input class="input bare" type="date" value=${task.dueDate ?? ''} disabled=${archived} onChange=${(e) => set({ dueDate: e.target.value || null })} />
-          </div>
-          ${task.agent &&
-          html`<div class="prop"><span class="label">${t('field.agent')}</span>
-            <${Select} value=${task.agent ?? ''} options=${agentChoices(options, agents).agent} disabled=${archived} onChange=${(v) => set({ agent: v || null })} width=${300}>
-              <${AgentName} path=${task.agent} agents=${agents} />
-            <//>
-          </div>`}
-          ${task.area &&
-          html`<div class="prop"><span class="label">${t('field.area')}</span>
-            <${Select} value=${task.area} options=${folderChoices(folders, task.area)} disabled=${archived} onChange=${(v) => set({ area: v })} width=${320}><${Folder} area=${task.area} known=${!folders.length || folders.some((x) => x.path === task.area)} /><//>
-          </div>`}
-        </div>
-
-        ${runFirst && html`<${Section} eyebrow=${t('drawer.run', { agent: agentName })}><${RunPanel} task=${task} /><//>`}
+        <${Section} eyebrow=${nowTitle}><${StagePanel} task=${task} detail=${detail} agents=${agents} skills=${skills} /><//>
 
         <${Section} eyebrow=${t('drawer.task')} right=${!archived && html`<button type="button" class="btn small ghost" onClick=${() => setDescPreview(!descPreview)}>${descPreview ? t('common.edit') : t('common.preview')}</button>`}>
           ${descPreview
@@ -718,27 +733,76 @@ export function TaskDrawer({ taskKey }) {
             <label>${t('drawer.doneWhen')} <span class="faint">${t('drawer.perLine')}</span></label>
             <${AutoSave} value=${task.acceptance.join('\n')} rows=${3} disabled=${archived} placeholder=${t('drawer.acceptancePlaceholder')} onSave=${(v) => set({ acceptance: v })} />
           </div>
+          <${Attachments} task=${task} items=${detail.attachments ?? []} archived=${archived} />
         <//>
 
-        <${Section} eyebrow=${t('attach.title')}><${Attachments} task=${task} items=${detail.attachments ?? []} archived=${archived} /><//>
+        <${Section} eyebrow=${t('drawer.details')}>
+          <div class="props">
+            <div class="prop wide"><span class="label">${t('field.skill')}</span>
+              <${Select} value=${task.skill ?? ''} options=${skillChoices(skills)} disabled=${archived} onChange=${(v) => set({ skill: v || null })} width=${360}>
+                <${SkillName} name=${task.skill} skills=${skills} />
+              <//>
+            </div>
+            <div class="prop"><span class="label">${t('field.assignee')}</span>
+              <${Select} value=${task.assignee?.id ?? ''} options=${options.assignee} disabled=${archived} onChange=${(v) => set({ assignee: v || null })} width=${260}>
+                <${Avatar} user=${task.assignee} size="sm" /><span class="ellipsis">${task.assignee?.name ?? t('common.unassigned')}</span>
+              <//>
+            </div>
+            <div class="prop"><span class="label">${t('field.priority')}</span>
+              <${Select} value=${task.priority} options=${options.priority} disabled=${archived} onChange=${(v) => set({ priority: v })}><${Prio} p=${task.priority} long=${true} /><//>
+            </div>
+            <div class="prop"><span class="label">${t('field.cli')}</span>
+              <${Segmented} value=${task.cli} options=${options.cli} onChange=${(v) => !archived && (v !== task.cli || task.modelSet) && set({ cli: v })} />
+            </div>
+          </div>
+          <details class="help">
+            <summary>${t('drawer.more')}${task.docs.length ? ` · ${t('count.documents', { n: task.docs.length })}` : ''}</summary>
+            <div class="col" style="gap:12px;margin-top:12px">
+              <div class="props">
+                <div class="prop"><span class="label">${t('field.type')}</span>
+                  <${Select} value=${task.type ?? ''} options=${typeChoices(types)} disabled=${archived} onChange=${(v) => set({ type: v })} width=${280}>
+                    <${TypeName} id=${task.type} types=${types} />
+                  <//>
+                </div>
+                <div class="prop"><span class="label">${task.modelSet ? t('field.modelSet') : t('field.modelAuto')}</span>
+                  <span class="row" style="gap:6px;min-height:24px">
+                    <${RunChip} cli=${task.cli} model=${task.model} effort=${task.effort} />
+                    ${task.modelSet && !archived && html`<button type="button" class="btn small ghost" title=${t('model.resetHint')} onClick=${() => set({ model: '' })}>${t('model.reset')}</button>`}
+                  </span>
+                </div>
+                <div class="prop"><span class="label">${t('field.due')}</span>
+                  <input class="input bare" type="date" value=${task.dueDate ?? ''} disabled=${archived} onChange=${(e) => set({ dueDate: e.target.value || null })} />
+                </div>
+                ${task.agent &&
+                html`<div class="prop"><span class="label">${t('field.agent')}</span>
+                  <${Select} value=${task.agent ?? ''} options=${agentChoices(options, agents).agent} disabled=${archived} onChange=${(v) => set({ agent: v || null })} width=${300}>
+                    <${AgentName} path=${task.agent} agents=${agents} />
+                  <//>
+                </div>`}
+                ${task.area &&
+                html`<div class="prop"><span class="label">${t('field.area')}</span>
+                  <${Select} value=${task.area} options=${folderChoices(folders, task.area)} disabled=${archived} onChange=${(v) => set({ area: v })} width=${320}><${Folder} area=${task.area} known=${!folders.length || folders.some((x) => x.path === task.area)} /><//>
+                </div>`}
+              </div>
+              <div class="col" style="gap:8px">
+                <span class="label">${t('field.relevantDocs')}</span>
+                ${archived
+                  ? html`<span class="mono faint">${task.docs.length ? task.docs.join(', ') : '—'}</span>`
+                  : html`<${DocsPicker} slug=${task.project.slug} value=${task.docs} folder=${task.area} onChange=${(docs) => set({ docs })} />`}
+              </div>
+            </div>
+          </details>
+        <//>
 
-        <${Section} eyebrow=${stageTitle ?? (archived || task.status === 'done' ? t('drawer.result') : t('drawer.resultReview'))}><${StagePanel} task=${task} detail=${detail} agents=${agents} skills=${skills} /><//>
-
-        ${archived
-          ? task.docs.length > 0 && html`<${Section} eyebrow=${t('field.relevantDocs')}><span class="mono faint">${task.docs.join(', ')}</span><//>`
-          : html`<details class="help" open=${task.docs.length > 0}>
-              <summary>${t('field.relevantDocs')}${task.docs.length ? ` (${task.docs.length})` : ''}</summary>
-              <div style="margin-top:12px"><${DocsPicker} slug=${task.project.slug} value=${task.docs} folder=${task.area} onChange=${(docs) => set({ docs })} /></div>
-            </details>`}
-
-        <${Section} eyebrow=${t('drawer.history')}>
-          <ul class="timeline">
+        <details class="help">
+          <summary>${t('drawer.historyCount', { n: events.length })}</summary>
+          <ul class="timeline" style="margin-top:12px">
             ${[...events].reverse().map((e) => {
               const color = { approved: 'var(--success)', submitted: 'var(--pink-text)', changes_requested: 'var(--warning)', started: 'var(--orange)', archived: 'var(--success)' }[e.type];
               return html`<li key=${e.id}><span class="node" style=${{ '--c': color }}></span><div><div class="when">${new Date(e.at).toLocaleString(locale())}</div><div class="what">${e.text}</div></div></li>`;
             })}
           </ul>
-        <//>
+        </details>
       </div>
     </aside>
   <//>`;
@@ -846,47 +910,47 @@ export function NewTaskModal({ project }) {
     subtitle=${t('newTask.subtitle')}
     footer=${html`<button type="button" class="btn" onClick=${closeModal}>${t('common.cancel')}</button><button type="button" class="btn light" disabled=${!f.title.trim() || busy} onClick=${submit}>${t('newTask.create')}</button>`}
   >
+    <div class="field"><label>${t('field.title')}</label><input class="input" autofocus style="font-size:16px;font-weight:500" placeholder=${t('newTask.titlePlaceholder')} value=${f.title} onInput=${(e) => set({ title: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && submit()} /></div>
+    <div class="field"><label>${t('field.description')}</label><textarea class="textarea" rows="5" placeholder=${t('newTask.descPlaceholder')} value=${f.description} onInput=${(e) => set({ description: e.target.value })}></textarea></div>
     <div class="grid-4">
       <div class="field"><label>${t('field.project')}</label>
         <${Select} class="boxed" value=${f.project} options=${projects.map((p) => ({ value: p.slug, label: p.name }))} onChange=${(v) => (setSkillChosen(false), set({ project: v, type: '', design: false, docs: [], ...flowOf(v) }))}><span>${proj(f.project)?.name}</span><//>
       </div>
-      <div class="field"><label>${t('field.type')}</label>
-        <${Select} class="boxed" value=${f.type} options=${typeChoices(types)} onChange=${pickType} width=${300}><${TypeName} id=${f.type} types=${types} /><//>
-      </div>
-      <div class="field"><label>${t('field.assignee')}</label>
-        <${Select} class="boxed" value=${f.assignee} options=${options.assignee} onChange=${(v) => set({ assignee: v })} width=${280}>${user ? user.render() : html`<span class="faint">${t('common.unassigned')}</span>`}<//>
+      <div class="field"><label>${t('field.skill')}</label>
+        <${Select} class="boxed" value=${f.skill} options=${skillChoices(skills)} onChange=${(v) => (setSkillChosen(true), set({ skill: v }))} width=${420}><${SkillName} name=${f.skill} skills=${skills} /><//>
       </div>
       <div class="field"><label>${t('field.priority')}</label><${Select} class="boxed" value=${f.priority} options=${options.priority} onChange=${(v) => set({ priority: v })}><${Prio} p=${f.priority} long=${true} /><//></div>
-    </div>
-    <div class="field"><label>${t('field.title')}</label><input class="input" autofocus style="font-size:16px;font-weight:500" placeholder=${t('newTask.titlePlaceholder')} value=${f.title} onInput=${(e) => set({ title: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && submit()} /></div>
-    <div class="field"><label>${t('field.description')}</label><textarea class="textarea" rows="5" placeholder=${t('newTask.descPlaceholder')} value=${f.description} onInput=${(e) => set({ description: e.target.value })}></textarea></div>
-    <div class="run-pick">
-      <div class="field grow"><label>${t('field.skill')}</label>
-        <${Select} class="boxed" value=${f.skill} options=${skillChoices(skills)} onChange=${(v) => (setSkillChosen(true), set({ skill: v }))} width=${420}><${SkillName} name=${f.skill} skills=${skills} /><//>
-        ${!skills.length && html`<span class="faint" style="font-size:12.5px">${t('skill.noneFound')}</span>`}
-      </div>
       <div class="field"><label>${t('field.cli')}</label>
-        <${Segmented} value=${f.cli} options=${options.cli} onChange=${(v) => set({ cli: v })} />
-      </div>
-      <div class="field"><label>${t('field.modelAuto')}</label>
-        <span class="run-auto" title=${t('model.autoHint')}><${RunChip} cli=${f.cli} model=${run.model} effort=${run.effort} /></span>
+        <span class="row wrap" style="gap:8px">
+          <${Segmented} value=${f.cli} options=${options.cli} onChange=${(v) => set({ cli: v })} />
+          <span class="run-auto" title=${t('model.autoHint')}><${RunChip} cli=${f.cli} model=${run.model} effort=${run.effort} /></span>
+        </span>
       </div>
     </div>
-    <div class="field"><label>${t('pipe.title')}</label>
-      <${Pipeline}
-        value=${{ ...f, model: run.model, effort: run.effort, reviewerUser: userOf(f.reviewer), testerUser: userOf(f.tester) }}
-        choices=${choices}
-        ruleLabel=${options.ruleLabel}
-        skills=${skills}
-        agents=${agents}
-        onChange=${(patch) => set(Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v ?? ''])))}
-        locked=${locked}
-        lockedTitle=${t('flow.adminOnly')}
-      />
-    </div>
+    ${!skills.length && html`<span class="faint" style="font-size:12.5px;margin-top:-6px">${t('skill.noneFound')}</span>`}
     <details class="help">
-      <summary>${t('newTask.more')}</summary>
+      <summary>${t('newTask.moreAll')}</summary>
       <div class="col" style="gap:14px;margin-top:12px">
+        <div class="grid-2">
+          <div class="field"><label>${t('field.assignee')}</label>
+            <${Select} class="boxed" value=${f.assignee} options=${options.assignee} onChange=${(v) => set({ assignee: v })} width=${280}>${user ? user.render() : html`<span class="faint">${t('common.unassigned')}</span>`}<//>
+          </div>
+          <div class="field"><label>${t('field.type')}</label>
+            <${Select} class="boxed" value=${f.type} options=${typeChoices(types)} onChange=${pickType} width=${300}><${TypeName} id=${f.type} types=${types} /><//>
+          </div>
+        </div>
+        <div class="field"><label>${t('pipe.title')}</label>
+          <${Pipeline}
+            value=${{ ...f, model: run.model, effort: run.effort, reviewerUser: userOf(f.reviewer), testerUser: userOf(f.tester) }}
+            choices=${choices}
+            ruleLabel=${options.ruleLabel}
+            skills=${skills}
+            agents=${agents}
+            onChange=${(patch) => set(Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v ?? ''])))}
+            locked=${locked}
+            lockedTitle=${t('flow.adminOnly')}
+          />
+        </div>
         <div class="field"><label>${t('newTask.doneWhen')}</label><textarea class="textarea" rows="3" placeholder=${t('drawer.acceptancePlaceholder')} value=${f.acceptance} onInput=${(e) => set({ acceptance: e.target.value })}></textarea></div>
         <div class="field"><label>${t('field.relevantDocs')}</label><${DocsPicker} slug=${f.project} value=${f.docs} onChange=${(docs) => set({ docs })} /></div>
       </div>

@@ -61,15 +61,20 @@ Without the kit, a task works as below.
 4. Open the project's code folder in File Explorer. Click the address bar, type `powershell` and press Enter. A terminal opens in that folder.
 5. Paste the command (right-click or Ctrl+V) and press Enter. If Windows asks about pasting several lines, choose **Paste anyway**. Claude Code opens with the task, and with the model and effort the task's priority picks.
 6. Work with Claude. Answer its questions and look at what it changes. You stay in charge: say no to anything you do not want.
-7. When it is done, Claude writes a short report: *What changed*, *How to check it*, *Follow-ups*. Type `/copy` in Claude Code to copy it. If it asks, choose the full response.
-8. Back in Hamsi, paste the report into **Result & review** and press **Submit for review**. What you paste is kept even if you close the task before submitting.
+7. When it is done, Claude writes a short report (*What changed*, *How I checked it*, *Follow-ups*) and sends it to Hamsi with the `curl` command at the end of its prompt. Claude Code asks before it runs it: allow it. The task moves to *Review* by itself, and Claude says what comes next.
+8. If the report cannot be sent, Claude shows it to you. Type `/copy` in Claude Code (if it asks, choose the full response), open **Paste the report yourself** in the task, paste it and press **Submit for review**. What you paste is kept even if you close the task before submitting.
+
+The copied command carries a key for that one step of that task. The key sends only that report, as you,
+and opens nothing else in Hamsi: not another task, not the next step, not the app. It works for two
+weeks. After that, or for the next step, copy the command again.
 
 Windows users get a PowerShell command. macOS, Linux and Git Bash users get a bash/zsh command. Hamsi picks
-the right one, and you can switch above the command (or set it in **Profile**). If Claude Code is already
-open, use the **Prompt** tab instead and paste the text into it.
+the right one; **Show the command and other ways** shows it and lets you switch (or set it in **Profile**).
+If Claude Code is already open, press **Copy the prompt only** and paste the text into it.
 
 Some tasks run in **Codex** instead of Claude Code: the task's **Runs with** field says which. The panel
-then says **Run in Codex**, and the steps are the same, `/copy` included.
+then says **Run in Codex**, and the steps are the same. Codex's sandbox may keep `curl` from reaching
+Hamsi: then paste the report as in step 8.
 
 ### Keeping Claude Code and Codex up to date
 
@@ -117,9 +122,9 @@ Claude to review or test the work for you. Claude only advises: you decide in Ha
 
 The agent is Claude Code (or Codex) with a review or test prompt. The assignee runs it:
 
-1. In the task, copy the command under **The agent checks this stage** and run it in the code folder.
+1. In the task, press **Copy the command** under **This agent checks this stage** and run it in the code folder.
 2. Claude reviews or tests the work without changing code. Its report ends with **VERDICT: PASS** or **VERDICT: CHANGES**.
-3. Type `/copy`, paste the report into Hamsi and press **Send the report**. With `/hamsi`, Claude sends it itself.
+3. Claude sends the report to Hamsi itself, with the `curl` command at the end of its prompt (or with `/hamsi`). If it cannot, type `/copy`, open **Paste the report yourself** and press **Send the report**.
 
 *PASS* moves the task to the next stage. *CHANGES* sends it back to *In Progress* with the agent's report
 as the feedback for the next attempt.

@@ -75,6 +75,38 @@ test('sessions, API tokens, one-time tokens and the login rate limit', async () 
   }
 });
 
+test("a task key sends one step of one task for two weeks, and only while its person is on the team", async () => {
+  const t = await tempApp();
+  try {
+    const at = Date.parse('2026-12-03T10:00:00Z');
+    const key = t.app.auth.taskKey(7, t.mert.id, 'work', at);
+    assert.match(key, /^htk_7_[0-9a-z]+_work_[0-9a-z]+_[0-9a-f]{40}$/);
+    assert.equal(t.app.auth.taskKey(7, t.mert.id, 'work', at + 5 * 3600_000), key, 'the same key all day');
+    assert.notEqual(t.app.auth.taskKey(7, t.mert.id, 'review', at), key, 'each step its own');
+    assert.throws(() => t.app.auth.taskKey(7, t.mert.id, 'deploy', at), /No task key for the step "deploy"/);
+    assert.ok(t.app.auth.isTaskKey(key));
+    assert.ok(!t.app.auth.isTaskKey('kol_abcdef'));
+
+    const who = await t.app.auth.taskKeyUser(key, at);
+    assert.deepEqual([who.user.username, who.taskId, who.step], ['mert', 7, 'work']);
+    assert.ok(await t.app.auth.taskKeyUser(key, at + 14 * 86400_000), 'still good two weeks later');
+    assert.equal(await t.app.auth.taskKeyUser(key, at + 15 * 86400_000), null, 'then it runs out');
+
+    // Another task, person or step in the key, one changed letter, or no key at all: nobody.
+    assert.equal(await t.app.auth.taskKeyUser(key.replace('htk_7_', 'htk_8_'), at), null);
+    assert.equal(await t.app.auth.taskKeyUser(t.app.auth.taskKey(7, t.ayse.id, 'work', at).replace(`_${t.ayse.id.toString(36)}_`, `_${t.mert.id.toString(36)}_`), at), null);
+    assert.equal(await t.app.auth.taskKeyUser(key.replace('_work_', '_review_'), at), null);
+    assert.equal(await t.app.auth.taskKeyUser(key.slice(0, -1) + (key.endsWith('0') ? '1' : '0'), at), null);
+    for (const raw of ['htk_', 'htk_7_1_zz_abc', '', null]) assert.equal(await t.app.auth.taskKeyUser(raw, at), null, String(raw));
+
+    // Someone who leaves the team: their keys stop working.
+    await t.app.users.update(t.mert.id, { active: false });
+    assert.equal(await t.app.auth.taskKeyUser(key, at), null);
+  } finally {
+    await t.done();
+  }
+});
+
 test('sign-in finds the account by username or email in any case, Turkish İ and ı included', async () => {
   const t = await tempApp();
   try {
@@ -569,6 +601,35 @@ test('prompts include only the chosen docs, within the budget', async () => {
     assert.ok(!p.text.includes('HAMSI_TOKEN'));
     const connected = buildPrompt({ task, project: t.project, docs: docs.collect(task.docs), assignee: task.assignee, settings: t.app.settings, connected: true });
     assert.match(connected.text, /api\/agent\/tasks\/TASK-0001\/report/);
+
+    // Without an address the person pastes the report into Hamsi themselves.
+    assert.equal(p.reports, false);
+    assert.match(p.text, /Then tell me to type \/copy and paste it into Hamsi\./);
+    // The copied command: the prompt ends with the one command that sends the report and moves the task on.
+    const token = `htk_1_2_tq7s00_${'a'.repeat(40)}`;
+    const send = (reportTo, extra = {}) => buildPrompt({ task, project: t.project, docs: docs.collect(task.docs), assignee: task.assignee, settings: t.app.settings, reportTo, ...extra });
+    const sent = send({ url: 'https://hamsi.test/', token });
+    assert.equal(sent.reports, true);
+    assert.match(sent.text, /\nWhen you finish, send your report to Hamsi with the command under "Finish" at the end\. Only that moves TASK-0001 on to its next step\.\n/);
+    assert.match(sent.text, /\n## Finish\n\nWhen the work is done, send your report to Hamsi with this command\. It moves TASK-0001 on to Review; until you send it, the task stays In Progress\./);
+    assert.ok(
+      sent.text.includes(`\ncurl -sS -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: text/plain; charset=utf-8" --data-binary @- "https://hamsi.test/api/agent/tasks/TASK-0001/report" <<'HAMSI_REPORT'\n## Summary\n`),
+      'curl reads the report from a heredoc',
+    );
+    assert.match(sent.text, /\| curl\.exe -sS .* --data-binary "@-" "https:\/\/hamsi\.test\/api\/agent\/tasks\/TASK-0001\/report"\n/);
+    assert.doesNotMatch(sent.text, /\/copy/);
+    // The review agent sends its verdict the same way; an agent that only advises the person who tests sends nothing.
+    const review = send({ url: 'https://hamsi.test', token }, { stage: 'review', decides: true });
+    assert.match(review.text, /Its last line is the verdict: VERDICT: PASS moves TASK-0001 on, VERDICT: CHANGES sends it back to the work\./);
+    const advice = send({ url: 'https://hamsi.test', token }, { stage: 'test', decides: false });
+    assert.equal(advice.reports, false);
+    assert.doesNotMatch(advice.text, /curl|htk_/);
+    // An address or key that could do more than name Hamsi on a command line is not used.
+    for (const url of ['https://hamsi.test/$(id)', 'https://hamsi.test/" ; id #', 'https://user@hamsi.test', 'javascript:alert(1)', 'file:///etc/passwd', '']) {
+      assert.equal(send({ url, token }).reports, false, url);
+    }
+    for (const bad of ['htk_1_2"; id', 'kol_abc', '']) assert.equal(send({ url: 'https://hamsi.test', token: bad }).reports, false, bad);
+    assert.equal(send({ url: 'http://[::1]:4747', token }).reports, true, 'a local address is fine');
 
     const cmds = buildCommands({ key: task.key, model: 'claude-opus-5-5', prompt: "Line one\n'@ tricky\nEnd" });
     assert.match(cmds.bash, /^hamsi="\$\{TMPDIR:-\/tmp\}\/hamsi-TASK-0001\.md"\ncat > "\$hamsi" <<'HAMSI_TASK_0001'\nLine one\n/);

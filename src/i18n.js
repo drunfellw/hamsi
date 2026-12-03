@@ -26,6 +26,11 @@ export const STRINGS = {
   'auth.currentPassword': { en: 'Your current password is not right.', tr: 'Mevcut şifreniz doğru değil.' },
   'auth.badToken': { en: 'That API token is not valid. Create a new one in your Hamsi profile.', tr: 'Bu API token geçerli değil. Hamsi profilinizden yeni bir token oluşturun.' },
   'auth.tokenScope': { en: 'API tokens can only be used by Claude Code for its own tasks.', tr: 'API token\'larını yalnızca Claude Code, kendi görevleri için kullanabilir.' },
+  'auth.badTaskKey': {
+    en: 'This task key is not valid any more. Copy the task\'s command again in Hamsi, or paste the report into the task there.',
+    tr: 'Bu görev anahtarı artık geçerli değil. Görevin komutunu Hamsi\'de yeniden kopyalayın ya da raporu oradaki göreve yapıştırın.',
+  },
+  'auth.taskKeyScope': { en: 'This key only sends the report of {key}.', tr: 'Bu anahtar yalnızca {key} görevinin raporunu gönderir.' },
   'auth.adminOnly': { en: 'Only admins can do that.', tr: 'Bunu yalnızca yöneticiler yapabilir.' },
   'auth.tooMany': {
     en: ['Too many attempts. Try again in {n} minute.', 'Too many attempts. Try again in {n} minutes.'],

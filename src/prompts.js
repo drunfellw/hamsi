@@ -56,9 +56,29 @@ const quote = (text) => text.split('\n').map((l) => `> ${l}`);
 const kitSend = (script, key, body) => ['```bash', `python ${script} done ${key} <<'EOF'`, ...body, 'EOF', '```'];
 
 /**
+ * Where the copied command's agent sends its report: { url, token }, or null
+ * when either could do more than name Hamsi and the key on a command line.
+ */
+function reportAddress(reportTo) {
+  const url = String(reportTo?.url ?? '').replace(/\/+$/, '');
+  const token = String(reportTo?.token ?? '');
+  const host = /^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?(\/[A-Za-z0-9._~/-]*)?$/;
+  return host.test(url) && /^htk_[0-9a-z_]+$/.test(token) ? { url, token } : null;
+}
+
+/**
+ * curl's part of sending a report with a task key; the body comes on stdin. No
+ * --fail: Hamsi's answer says what went wrong, and older curl.exe lacks --fail-with-body.
+ */
+const curlArgs = ({ url, token }, key, stdin) =>
+  `-sS -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: text/plain; charset=utf-8" --data-binary ${stdin} "${url}/api/agent/tasks/${key}/report"`;
+
+/**
  * stage: 'design' (make the design a person approves), 'work' (do the task),
  * 'review' or 'test' (check the work).
  * connected: Claude Code sends its report to Hamsi itself (the /hamsi command).
+ * reportTo: { url, token } — the copied command: the agent sends its report
+ * with curl and a key for this task, and the report moves the task on.
  * decides: in a check, the agent's verdict moves the task. Without it the
  * agent only advises the person who checks.
  * kit: { script: 'docs/hamsi.py' } when the project's docs folder has Hamsi's
@@ -75,7 +95,8 @@ const kitSend = (script, key, body) => ['```bash', `python ${script} done ${key}
  * name of one that was picked but is gone.
  * skills: [{ name, path, description }] the agent and the type name.
  * folder: the task's docs folder ("dq-check"), or null. Its first pages are among `docs`.
- * @returns {{ text: string, size: { chars, tokens, budget, over, trimmed: string[], missing: string[] } }}
+ * @returns {{ text: string, reports: boolean, size: { chars, tokens, budget, over, trimmed: string[], missing: string[] } }}
+ * reports: the agent sends its report to Hamsi by itself (the kit, the runner, /hamsi or reportTo).
  */
 export function buildPrompt({
   task,
@@ -85,6 +106,7 @@ export function buildPrompt({
   assignee,
   settings,
   connected = false,
+  reportTo = null,
   stage = 'work',
   decides = true,
   agent = null,
@@ -110,6 +132,10 @@ export function buildPrompt({
   const where = (p) => (docsInCode ? `${docsInCode}/${p}` : p);
   // With the kit, Claude reads the documents in the code folder itself.
   const named = Boolean(kit && docsInCode);
+  // The copied command: the agent sends its report itself, unless it only advises the person who checks.
+  const sends = !kit && (decides || !check) ? reportAddress(reportTo) : null;
+  // What the agent sends at the end, in words.
+  const what = check ? (stage === 'test' ? 'test report' : 'review') : stage === 'design' ? 'design' : 'report';
 
   const meta = [];
   if (type) meta.push(`Type: ${type.label}`);
@@ -122,6 +148,8 @@ export function buildPrompt({
   // Plain and short: the agent, the task, its criteria, the docs and a few rules. Whatever
   // the description asks for (subagents, a plan first, a style) reaches the agent unchanged.
   const head = [`# ${key} · ${task.title}`, '', meta.join(' · '), project.repo && !named ? `Code: ${project.repo}` : null, ''].filter((l) => l !== null);
+  // Said first as well as last: the task moves on only once the report reaches Hamsi.
+  if (sends) head.push(`When you finish, send your ${what} to Hamsi with the command under "Finish" at the end. Only that moves ${key} on to its next step.`, '');
   // The team's agent for this stage (docs/agents/…): who to be, before what to do.
   if (agent) {
     const { text, trimmed } = cut(String(agent.text ?? '').trim(), MAX_AGENT_CHARS);
@@ -253,25 +281,55 @@ export function buildPrompt({
       rules.push(...kitSend(script, key, ['## Summary', '## What changed', '## How I checked it', '## Follow-ups']));
     }
     rules.push('', `In PowerShell, pipe a here-string instead: $OutputEncoding = [Text.Encoding]::UTF8; @'…'@ | python ${script} done ${key}`, '', 'Then stop: the command says what happens next.');
+  } else if (sends) {
+    // The copied command carries a key for this task: curl sends the report, and Hamsi moves the task on.
+    const body = check
+      ? [`<your ${stage === 'test' ? 'test report: what you ran, what passed, what failed' : 'review: what is good, what must change'}>`, 'VERDICT: PASS   (or VERDICT: CHANGES)']
+      : stage === 'design'
+        ? ['## The design', '<what you designed, the choices you made, open questions>']
+        : ['## Summary', '## What changed', '## How I checked it', '## Follow-ups'];
+    const why = check
+      ? `Send your ${what} to Hamsi with this command. Its last line is the verdict: VERDICT: PASS moves ${key} on, VERDICT: CHANGES sends it back to the work.`
+      : stage === 'design'
+        ? `When the HTML file is saved, send it for approval with this command. Until you send it, ${key} waits in Design and nobody can approve it.`
+        : `When the work is done, send your report to Hamsi with this command. It moves ${key} on to Review; until you send it, the task stays In Progress. Write the report under the headings, and name the commands you ran to check the work.`;
+    rules.push(
+      '',
+      '## Finish',
+      '',
+      why,
+      '',
+      '```bash',
+      `curl ${curlArgs(sends, key, '@-')} <<'HAMSI_REPORT'`,
+      ...body,
+      'HAMSI_REPORT',
+      '```',
+      '',
+      `In PowerShell, pipe a here-string to curl.exe instead: $OutputEncoding = [Text.Encoding]::UTF8; @'…'@ | curl.exe ${curlArgs(sends, key, '"@-"')}`,
+      '',
+      `Hamsi answers with what happens next, or with what to fix (then fix it and send again). Then stop. If it cannot be sent, show me the error and your whole ${what}, so I can paste it into Hamsi.`,
+    );
   } else {
     // How the result reaches Hamsi: Claude Code sends it, a person pastes it, or the agent only advises.
-    const what = check ? 'review' : 'report';
+    const said = check ? 'review' : 'report';
     if (check) rules.push(`- End with one line: VERDICT: PASS or VERDICT: CHANGES.${decides ? '' : ' I decide in Hamsi.'}`);
     else rules.push(`- When you are done, reply with a short report: Summary, What changed, How to check it, Follow-ups.${connected ? '' : ' Then tell me to type /copy and paste it into Hamsi.'}`);
-    if (check && decides && !connected) rules.push(`- Then tell me to type /copy and paste the ${what} into Hamsi.`);
+    if (check && decides && !connected) rules.push(`- Then tell me to type /copy and paste the ${said} into Hamsi.`);
     if (connected && (decides || !check)) {
       rules.push(
-        `- Then send that ${what} to Hamsi:`,
+        `- Then send that ${said} to Hamsi:`,
         '',
         '```bash',
         `curl -fsS -X POST -H "Authorization: Bearer $HAMSI_TOKEN" -H "Content-Type: text/plain; charset=utf-8" --data-binary @- "$HAMSI_URL/api/agent/tasks/${key}/report" <<'HAMSI_REPORT'`,
-        `<your ${what}>`,
+        `<your ${said}>`,
         'HAMSI_REPORT',
         '```',
       );
     }
   }
   if (extra) rules.push('', '## Team rules', '', extra);
+  // Whether the report reaches Hamsi without a person pasting it.
+  const reports = Boolean(sends || (kit && decides) || (connected && decides));
   // What was picked for the task but is gone: documents, the agent file, the skill.
   const gone = [...docs.missing, ...(agentMissing ? [agentMissing] : []), ...(skillMissing ? [`skill ${skillMissing}`] : [])];
 
@@ -282,7 +340,7 @@ export function buildPrompt({
     if (list.length) parts.push(['## Read first', '', ...list, ''].join('\n'));
     parts.push(rules.join('\n'));
     const text = parts.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
-    return { text, size: { chars: text.length, tokens: estimateTokens(text), budget: maxChars, over: text.length > maxChars * 1.05, trimmed: [], missing: gone } };
+    return { text, reports, size: { chars: text.length, tokens: estimateTokens(text), budget: maxChars, over: text.length > maxChars * 1.05, trimmed: [], missing: gone } };
   }
 
   const whereFull = docsInCode ? 'in the code folder' : "in the project's Docs in Hamsi";
@@ -308,6 +366,7 @@ export function buildPrompt({
   const text = parts.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
   return {
     text,
+    reports,
     size: { chars: text.length, tokens: estimateTokens(text), budget: maxChars, over: text.length > maxChars * 1.05, trimmed, missing: gone },
   };
 }

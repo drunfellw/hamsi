@@ -54,7 +54,7 @@ export class App {
     this.db = this.config.db ?? connect(this.config.databaseUrl, { max: this.config.dbPoolMax || 10 });
     this.schema = await migrate(this.db);
     this.settings = new Settings(this.db, this.dataDir);
-    this.auth = new Auth(this.db);
+    this.auth = new Auth(this.db, () => this.settings.key());
     this.users = new Users(this.db);
     this.projects = new Projects(this.db, this.dataDir);
     this.tasks = new Tasks(this);

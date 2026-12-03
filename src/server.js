@@ -37,6 +37,8 @@ const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const countOf = (c) => `${c.users} ${c.users === 1 ? 'person' : 'people'}, ${c.projects} ${c.projects === 1 ? 'project' : 'projects'} and ${c.tasks} ${c.tasks === 1 ? 'task' : 'tasks'}`;
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const COOKIE = 'hamsi_sid';
+// How the agent of a copied command goes on: with the next command copied from Hamsi.
+const AGAIN = "the task's command from Hamsi again";
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -161,7 +163,13 @@ class Server {
   async identify(req) {
     const auth = req.headers.authorization;
     if (auth && /^Bearer\s+/i.test(auth)) {
-      const user = await this.app.auth.apiTokenUser(auth.replace(/^Bearer\s+/i, '').trim());
+      const raw = auth.replace(/^Bearer\s+/i, '').trim();
+      // A task key (from a copied command): one step of one task, as the person who copied it.
+      if (this.app.auth.isTaskKey(raw)) {
+        const scoped = await this.app.auth.taskKeyUser(raw);
+        return scoped ? { user: scoped.user, via: 'token', taskId: scoped.taskId, taskStep: scoped.step } : { user: null, via: 'token', taskKey: true };
+      }
+      const user = await this.app.auth.apiTokenUser(raw);
       return user ? { user, via: 'token' } : { user: null, via: 'token' };
     }
     const sid = parseCookies(req.headers.cookie)[COOKIE];
@@ -174,7 +182,10 @@ class Server {
     for (const res of this.clients) res.write(data);
   }
 
-  /** Register a route. access: public | user | admin | agent (token or session). */
+  /**
+   * Register a route. access: public | user | admin | agent (token or session) |
+   * task (agent, and also a task key for the task in its :key).
+   */
   on(method, pattern, access, handler) {
     this.router.add(method, pattern, handler);
     this.access.set(handler, access);
@@ -263,9 +274,10 @@ class Server {
    * The prompt for the stage the task is in, with the agent picked for that
    * stage. In a check, `decides` says whether the agent's verdict moves it.
    * With kit, the brief that docs/hamsi.py prints: the documents are named,
-   * not copied, and the report goes back with the script.
+   * not copied, and the report goes back with the script. With reportTo
+   * ({ url, token }), the copied command: the agent sends its report with curl.
    */
-  async prompt(row, { connected = false, kit = false, runner = false } = {}) {
+  async prompt(row, { connected = false, kit = false, runner = false, reportTo = null } = {}) {
     const tasks = this.app.tasks;
     const task = tasks.toJSON(row);
     const key = task.key;
@@ -312,6 +324,7 @@ class Server {
       assignee: task.assignee,
       settings: this.app.settings,
       connected,
+      reportTo,
       stage,
       decides,
       agent,
@@ -336,6 +349,34 @@ class Server {
       ...this.runFor(row, found),
       ...built,
     };
+  }
+
+  /**
+   * What this person's agent may do with a task now: 'work' it (or make its
+   * design), 'check' it (the agent decides), 'advise' (it helps the person who
+   * checks), or nothing (null).
+   */
+  agentRole(row, user) {
+    const tasks = this.app.tasks;
+    if (row.archived_at || row.status === 'done') return null;
+    if (row.status === 'design' && row.design_ready) return null;
+    if (['todo', 'design', 'in_progress'].includes(row.status)) return !row.assignee_id || row.assignee_id === user.id ? 'work' : null;
+    if (row.status !== 'review' && row.status !== 'test') return null;
+    if (tasks.canRunAgent(row, user)) return 'check';
+    const owner = tasks.owner(row);
+    return owner.by === 'person' && owner.id === user.id ? 'advise' : null;
+  }
+
+  /**
+   * Where this person's agent sends its report: { url, token } with a key for
+   * the step the task is in, when that step is theirs to run and their agent's
+   * report moves the task (the design, the work, a check the agent decides). Else null.
+   */
+  reportTo(row, user, req) {
+    const role = this.agentRole(row, user);
+    const { stage } = this.app.tasks.turn(row);
+    if ((role !== 'work' && role !== 'check') || !['design', 'work', 'review', 'test'].includes(stage)) return null;
+    return { url: this.baseUrl(req), token: this.app.auth.taskKey(row.id, user.id, stage) };
   }
 
   /** What comes next for a task, in a line Claude Code shows its user. `again` is how to run it again. */
@@ -721,7 +762,7 @@ class Server {
     // The agent's review or test report, pasted by the person who ran it: its verdict decides.
     r.on('POST', '/api/tasks/:key/agent-report', 'user', act((row, body, user) => app.tasks.agentReport(row, user, body.report, { via: 'web', stage: body.stage })));
 
-    r.on('GET', '/api/tasks/:key/run', 'user', async ({ params, user }) => {
+    r.on('GET', '/api/tasks/:key/run', 'user', async ({ params, user, req }) => {
       const row = await app.tasks.require(params.key);
       const task = app.tasks.toJSON(row);
       const project = await app.projects.require(row.project_id);
@@ -738,7 +779,9 @@ class Server {
       };
       // Deploy and Done have nothing to run; neither does a design waiting for a person.
       if (row.archived_at || !promptStage(row.status) || (row.status === 'design' && row.design_ready)) return { ...base, stage: null };
-      const standalone = await this.prompt(row);
+      // The agent this person starts sends its report back itself: the command carries a key for this step.
+      const reportTo = this.reportTo(row, user, req);
+      const standalone = await this.prompt(row, { reportTo });
       const connected = await this.prompt(row, { connected: true });
       // Claude Code or Codex, as the task says; the priority picked the model and effort.
       const agent = standalone.cli;
@@ -753,6 +796,8 @@ class Server {
         model: standalone.model,
         effort: standalone.effort,
         agent,
+        // The command and the prompt send the report back to Hamsi by themselves.
+        reports: standalone.reports,
         prompt: standalone.text,
         size: standalone.size,
         commands: buildCommands({ key: task.key, model: standalone.model, prompt: standalone.text, agent, effort: standalone.effort }),
@@ -771,19 +816,10 @@ class Server {
     // Latest Claude Code and Codex releases, and what this computer has. Never runs an agent.
     r.on('GET', '/api/agents', 'user', ({ query }) => checkAgents({ refresh: query.get('refresh') === '1', ...(this.config.agentProbe ?? {}) }));
 
-    // ---- Claude Code integration (personal API token): docs/hamsi.py, the runner and /hamsi
-    // Claude Code reads these answers and errors, so they stay English like the prompts.
-    // What Claude Code may do with a task now: 'work' it (or make its design), 'check' it
-    // (the agent decides), 'advise' (it helps the person who checks), or nothing (null).
-    const agentRole = (row, user) => {
-      if (row.archived_at || row.status === 'done') return null;
-      if (row.status === 'design' && row.design_ready) return null;
-      if (['todo', 'design', 'in_progress'].includes(row.status)) return !row.assignee_id || row.assignee_id === user.id ? 'work' : null;
-      if (row.status !== 'review' && row.status !== 'test') return null;
-      if (app.tasks.canRunAgent(row, user)) return 'check';
-      const owner = app.tasks.owner(row);
-      return owner.by === 'person' && owner.id === user.id ? 'advise' : null;
-    };
+    // ---- Claude Code integration (personal API token or task key): docs/hamsi.py, the runner,
+    // /hamsi and the copied command. Claude Code reads these answers and errors, so they stay
+    // English like the prompts.
+    const agentRole = (row, user) => this.agentRole(row, user);
 
     /** The agent may take this step now, or why not, in words Claude Code shows. */
     const agentMay = (row, user) => {
@@ -861,14 +897,18 @@ class Server {
     });
 
     // docs/hamsi.py and the runner: where the task stands, as JSON.
-    r.on('GET', '/api/agent/tasks/:key/state', 'agent', async ({ params, user }) => {
+    r.on('GET', '/api/agent/tasks/:key/state', 'task', async ({ params, user }) => {
       const row = await app.tasks.require(params.key);
       return this.agentState(row, user, agentRole(row, user));
     });
 
     // The report: the work (or the design) goes on to its check; a check's verdict moves the task.
-    r.on('POST', '/api/agent/tasks/:key/report', 'agent', async ({ params, user, body, req, res }) => {
+    r.on('POST', '/api/agent/tasks/:key/report', 'task', async ({ params, user, body, req, res, taskKey }) => {
       const row = await app.tasks.require(params.key);
+      // A copied command sends its own step only: a work session that sends twice does not pass the review.
+      if (taskKey && app.tasks.turn(row).stage !== taskKey.step) {
+        throw httpError(409, `Nothing more to send: this command's step of ${app.tasks.key(row.id)} is over. ${this.nextLine(row, { again: AGAIN })}`);
+      }
       const isText = typeof body === 'string';
       const report = isText ? body : (body.report ?? body.summary ?? '');
       const files = !isText && body.files && typeof body.files === 'object' ? body.files : {};
@@ -901,7 +941,8 @@ class Server {
       const fresh = await app.tasks.require(row.id);
       const project = await app.projects.require(row.project_id);
       const script = this.kitScript(project);
-      const again = this.client(req).via === 'curl' || !script ? null : `python ${script} start ${app.tasks.key(row.id)}`;
+      // A copied command's agent goes on with the next command copied from Hamsi.
+      const again = taskKey ? AGAIN : this.client(req).via === 'curl' || !script ? null : `python ${script} start ${app.tasks.key(row.id)}`;
       return text(res, `${this.nextLine(fresh, { again })}\n`);
     });
 
@@ -1092,15 +1133,19 @@ class Server {
       who = await this.identify(req);
 
       if (access !== 'public') {
-        if (!who.user) throw httpError(401, who.via === 'token' ? 'auth.badToken' : 'auth.signInFirst');
-        if (who.via === 'token' && access !== 'agent') throw httpError(403, 'auth.tokenScope');
+        if (!who.user) throw httpError(401, who.taskKey ? 'auth.badTaskKey' : who.via === 'token' ? 'auth.badToken' : 'auth.signInFirst');
+        if (who.via === 'token' && access !== 'agent' && access !== 'task') throw httpError(403, 'auth.tokenScope');
+        // A task key reaches only its own task's agent steps.
+        if (who.taskId && (access !== 'task' || this.app.tasks.parseKey(hit.params.key) !== who.taskId)) {
+          throw httpError(403, 'auth.taskKeyScope', { key: this.app.tasks.key(who.taskId) });
+        }
         if (access === 'admin' && who.user.role !== 'admin') throw httpError(403, 'auth.adminOnly');
       }
       if (req.method !== 'GET' && req.method !== 'HEAD' && who.via !== 'token') this.checkWrite(req);
       let body = {};
       if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) body = await readBodyFlexible(req);
       const lang = this.language(req, who.user);
-      const result = await hit.handler({ params: hit.params, query: url.searchParams, body, req, res, user: who.user, via: who.via, sid: who.sid, lang });
+      const result = await hit.handler({ params: hit.params, query: url.searchParams, body, req, res, user: who.user, via: who.via, sid: who.sid, lang, taskKey: who.taskId ? { step: who.taskStep } : null });
       if (res.headersSent || res.writableEnded) return;
       return sendJSON(res, 200, result);
     } catch (err) {

@@ -796,6 +796,12 @@ kbd { font: 500 11px var(--font); color: var(--faint); border: 1px solid var(--l
 .type-chip.type-design { background: color-mix(in srgb, var(--violet) 12%, transparent); color: var(--violet); }
 .type-chip.type-feature { background: color-mix(in srgb, var(--orange) 12%, transparent); color: var(--orange); }
 .kit-box { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--card-2); }
+/* The start card: one button starts the agent, and its report comes back to Hamsi by itself. */
+.start-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--card-2); }
+.start-steps { margin: 0; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.start-steps li::marker { color: var(--faint); }
+.start-steps li.auto { color: var(--fg); }
+.start-steps li.auto .icon { color: var(--orange); margin-right: 6px; vertical-align: -1px; }
 .kit-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .kit-line .mono { flex: 1; min-width: 0; padding: 9px 12px; border-radius: var(--r-s); background: var(--surface); border: 1px solid var(--line); font-size: 13px; overflow-x: auto; white-space: nowrap; }
 .design-frame { border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; background: #fff; }

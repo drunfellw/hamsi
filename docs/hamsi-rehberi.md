@@ -139,7 +139,7 @@ elle seçerseniz o model geçerli olur. **Önceliğe bırak** düğmesi seçimi 
 
 ---
 
-## 4. Görevi çalıştırmak: üç yol
+## 4. Görevi çalıştırmak
 
 ### Yol 1: Claude Code'a bir cümle (en kolayı)
 
@@ -190,6 +190,20 @@ Runner yalnızca sizin başlattığınız görevleri çalıştırır.
 
 Bir kişi tasarımı ya da bir kontrolü onaylayınca sıradaki adım yine sizin bilgisayarınıza gelir. Görev
 bitene ya da siz iptal edene kadar bu böyle sürer. Akışta görev "Bilgisayarda sırada" diye görünür.
+
+### Kit kurulu değilse: komutu kopyalayın
+
+Görevde **Kopyala ve başlat** düğmesine basın. Hamsi komutu kopyalar ve görevi Sürüyor aşamasına alır.
+Kod klasöründe bir terminal açın. Komutu yapıştırıp Enter'a basın. Claude Code görevle birlikte açılır.
+
+Komutun içinde bu göreve özel bir anahtar var. İş bitince Claude raporu bu anahtarla Hamsi'ye gönderir.
+Görev de kendiliğinden İnceleme'ye geçer. Claude göndermeden önce `curl` komutu için izin ister. İzin verin.
+
+Anahtar yalnızca o görevin o adımının raporunu gönderir. Başka bir görevi, sonraki adımı ya da Hamsi'nin
+geri kalanını açamaz. İki hafta sonra da geçersiz olur. Sonraki adım için komutu yeniden kopyalayın.
+
+Rapor gidemezse Claude raporu size gösterir. Claude Code'da `/copy` yazın. Görevde **Raporu kendiniz
+yapıştırın** bölümünü açın. Raporu yapıştırıp **İncelemeye gönder** düğmesine basın.
 
 ---
 
@@ -384,6 +398,11 @@ olduğu gibi eklemeyin. Kısa özetleri `docs/` altına yazdırın ve büyük do
 ---
 
 ## 13. Sık sorulanlar
+
+**Görev bitti ama Sürüyor'da kaldı.**
+Rapor Hamsi'ye ulaşmamış. Görevde **Raporu kendiniz yapıştırın** bölümünü açın. Claude'un son raporunu
+yapıştırıp **İncelemeye gönder** düğmesine basın. Eski bir komut kullandıysanız komutu Hamsi'den yeniden
+kopyalayın. Yeni komut raporu kendisi gönderir.
 
 **Claude her seferinde izin soruyor.**
 İlk soruda "her zaman izin ver" deyin. İzin o proje için kaydedilir.
