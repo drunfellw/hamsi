@@ -1,0 +1,41 @@
+# Hamsi as a systemd service. See docs/deploy.md.
+#
+#   sudo cp deploy/hamsi.service /etc/systemd/system/
+#   sudo cp deploy/hamsi.env.example /etc/hamsi/hamsi.env   # then edit it
+#   sudo systemctl daemon-reload && sudo systemctl enable --now hamsi
+#   journalctl -u hamsi -f                                  # logs, including the first-run setup code
+
+[Unit]
+Description=Hamsi: task pipeline for AI coding with Claude Code
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hamsi
+Group=hamsi
+WorkingDirectory=/opt/hamsi
+EnvironmentFile=/etc/hamsi/hamsi.env
+ExecStart=/usr/bin/node /opt/hamsi/bin/hamsi.js serve
+Restart=on-failure
+RestartSec=3
+
+# Creates /var/lib/hamsi, owned by the hamsi user. Point HAMSI_DATA_DIR at it.
+StateDirectory=hamsi
+StateDirectoryMode=0750
+
+# Hamsi only needs its data folder and the network.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/hamsi
+
+[Install]
+WantedBy=multi-user.target

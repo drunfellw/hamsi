@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 9 54 54">
+  <defs>
+    <!-- dark teal back, silver belly -->
+    <linearGradient id="hamsi-body" x1="0" y1="26" x2="0" y2="37.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f766e"/>
+      <stop offset="0.45" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#ccfbf1"/>
+    </linearGradient>
+  </defs>
+  <!-- an anchovy (hamsi) swimming up and to the right -->
+  <g transform="rotate(-38 32 32)" stroke="#0f766e" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+    <!-- forked tail -->
+    <path d="M14 31 C10 28 7 25.5 4 23.5 C5.5 27 7.5 30 8.5 32 C7.5 34 5.5 37 4 40.5 C7 38.5 10 36 14 33 Z" fill="#14b8a6"/>
+    <!-- dorsal fin -->
+    <path d="M27.5 27.2 L31 22.6 L34 26.5 Z" fill="#14b8a6"/>
+    <!-- slim body, pointed snout -->
+    <path d="M60 31.6 C56 27.6 46 26 36 26.3 C27 26.6 19 28.8 13 30.6 L13 33.4 C19 35 27 37.2 36 37.4 C46 37.6 55 36.2 60 31.6 Z" fill="url(#hamsi-body)"/>
+    <!-- silver stripe along the side -->
+    <path d="M16 32 C26 31.6 38 31.3 45.5 31.6" fill="none" stroke="#f0fdfa" stroke-width="1.6"/>
+    <!-- gill -->
+    <path d="M47.6 27.6 Q45.2 31.8 47.6 36.4" fill="none" stroke-width="1.4"/>
+    <!-- the long jaw of an anchovy -->
+    <path d="M59.4 32.2 Q56 33.5 52.4 33.7" fill="none" stroke-width="1.1"/>
+    <!-- eye -->
+    <circle cx="51.5" cy="30.6" r="1.9" fill="#fff" stroke-width="0.9"/>
+    <circle cx="51.8" cy="30.6" r="1" fill="#134e4a" stroke="none"/>
+  </g>
+</svg>

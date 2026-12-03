@@ -1,0 +1,40 @@
+{
+  "name": "hamsi",
+  "version": "0.2.0",
+  "description": "Assign tasks, generate Claude Code prompts, review and approve the work. A self-hosted team server on PostgreSQL.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "hamsi": "bin/hamsi.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "kit",
+    "deploy",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node bin/hamsi.js serve",
+    "test": "node --no-warnings --test test/*.test.js",
+    "demo": "node bin/hamsi.js demo"
+  },
+  "keywords": [
+    "claude-code",
+    "tasks",
+    "prompts",
+    "human-in-the-loop",
+    "postgresql",
+    "self-hosted"
+  ],
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16"
+  }
+}

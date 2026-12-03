@@ -1,0 +1,12 @@
+# Hamsi's data folder: database, docs, keys. Never commit it.
+hamsi-data/
+# The database password lives here.
+.env
+.env.local
+hamsi-backup-*/
+node_modules/
+*.log
+# Local backup archives and Claude settings.
+.yedek-*.tgz
+.claude/
+.DS_Store

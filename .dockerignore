@@ -1,0 +1,8 @@
+hamsi-data
+.env
+node_modules
+test
+docs
+deploy
+.claude
+*.log
